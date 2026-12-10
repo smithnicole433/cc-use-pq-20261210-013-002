@@ -1,8 +1,9 @@
 import { lanes, phases, services } from '../intake/service.js';
 import { guide } from '../intake/decision.js';
 import { authenticate } from './actions.js';
+import { plan,taken } from './booking.js';
 import { ordered,placement,taskLane } from './queue.js';
-import { entry,integer } from './rules.js';
+import { entry,integer,requireWhen } from './rules.js';
 
 function title(call) {
   return services[call.category].name;
@@ -15,19 +16,41 @@ export function customer(state,id,proof) {
     category:title(call),status:phases[call.phase],phase:call.phase,lane:lanes[call.lane],
     reason:call.reason, position:placement(state,call), created:call.created, queued:call.queued,
     claimed:call.claimed,closed:call.closed,result:call.result,attempts:call.attempts,
+    booking:Boolean(plan(call.lane)),
+    appointment:call.appointment && { ...call.appointment,
+      expired:call.phase === 'booked' && state.minute > call.appointment.at },
     article:call.phase === 'self' ? guide(call.category).article : null,
     latest:call.messages.at(-1),
   };
 }
 
+export function slots(state,id,proof) {
+  const call=authenticate(state,id,proof);
+  requireWhen(call.phase === 'queued','phase','这笔服务已经推进，请刷新',409,{ current:call.phase });
+  const planRows=plan(call.lane);
+  requireWhen(planRows,'lane','此队列暂未开放回电时段',422);
+  return {
+    revision:state.revision,minute:state.minute,id,lane:lanes[call.lane],
+    slots:planRows.filter(row => row.at > state.minute).map(row => ({
+      at:row.at,capacity:row.capacity,taken:taken(state,row.at),left:row.capacity-taken(state,row.at),
+    })),
+  };
+}
+
 export function desk(state,seat) {
   const { active,waiting,who }=taskLane(state,seat);
+  const appointments=Object.values(state.calls)
+    .filter(row => row.phase === 'booked' && who.lanes.includes(row.lane))
+    .sort((a,b) => a.appointment.at-b.appointment.at || a.serial-b.serial)
+    .map(row => ({ id:row.id,category:title(row),at:row.appointment.at,booked:row.appointment.booked,
+      due:state.minute >= row.appointment.at }));
   return {
     revision:state.revision,minute:state.minute,seat,name:who.name,next:waiting[0]?.id ?? null,
     active:active && {
       id:active.id, category:title(active),reason:active.reason,claimed:active.claimed,
       waited:active.claimed-active.queued,messages:active.messages,
     },
+    appointments,
     waiting:waiting.map(call => ({
       id:call.id,category:title(call),queued:call.queued,priority:call.rank === 0,waited:state.minute-call.queued,
     })),
@@ -40,6 +63,7 @@ function stats(calls,now) {
   const waits=attended.map(row => row.claimed-row.queued).sort((a,b) => a-b);
   return {
     total:calls.length,everQueued:queued.length,waiting:calls.filter(row => row.phase === 'queued').length,
+    booked:calls.filter(row => row.phase === 'booked').length,
     inService:calls.filter(row => row.phase === 'active').length,
     resolved:calls.filter(row => row.phase === 'resolved').length,
     selfClosed:calls.filter(row => row.phase === 'resolved' && row.queued === null).length,

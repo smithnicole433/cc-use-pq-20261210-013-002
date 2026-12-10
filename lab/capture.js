@@ -50,7 +50,8 @@ async function inPage(page,mark) {
     const select=key => window.contactTiming[key].filter(row => row.at >= from);
     const resources=performance.getEntriesByType('resource').filter(row => row.startTime >= from)
       .map(row => ({
-        path:new URL(row.name).pathname,body:row.encodedBodySize,wire:row.transferSize,
+        path:new URL(row.name).pathname,at:Math.round(row.startTime),ms:Math.round(row.duration),
+        body:row.encodedBodySize,wire:row.transferSize,
       }));
     return {
       elapsed:Math.round(performance.now()-from),resources,

@@ -18,12 +18,20 @@ export const seats = {
   G2:{ name:'综合二席', lanes:['general'] },
   P1:{ name:'账务席', lanes:['payment'] },
 };
+export const callback = {
+  payment:[
+    { at:30, capacity:1 },
+    { at:60, capacity:1 },
+    { at:90, capacity:2 },
+  ],
+};
 export const phases = {
-  self:'自助中', queued:'等待人工', active:'人工服务中', resolved:'已办结', left:'已离队',
+  self:'自助中', queued:'等待人工', booked:'已约回电', active:'人工服务中', resolved:'已办结', left:'已离队',
 };
 export const events = {
   start:'开始咨询', retry:'补充自助', request:'转人工', closeSelf:'自助办结',
-  abandon:'离开队列', claim:'人工接待', reply:'坐席记录', resolve:'人工办结',
+  abandon:'离开队列', book:'改约回电', attend:'回电接待', requeue:'回到队列',
+  claim:'人工接待', reply:'坐席记录', resolve:'人工办结',
 };
 
 export function menu() {

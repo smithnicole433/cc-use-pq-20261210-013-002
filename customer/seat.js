@@ -20,6 +20,21 @@ function current(view,commit) {
     stats([['首次办理',minute(item.claimed)],['排队时间',item.waited+' 分钟']]),conversation(item.messages),
     make('div',{ class:'fields' },response,finish));
 }
+function appointments(view,commit) {
+  const rows=view.appointments.map(item => {
+    const contact=button('联系 '+item.id);
+    contact.disabled=Boolean(view.active) || !item.due;
+    contact.addEventListener('click',async () => {
+      contact.disabled=true;
+      try { await commit({ action:'attend',id:item.id,seat:view.seat,revision:view.revision,minute:view.minute }); }
+      finally { contact.disabled=false; }
+    });
+    return [minute(item.at),item.id,item.category,minute(item.booked),item.due ? '到点可联系' : '未到点',contact];
+  });
+  return panel(make('h2',{},'回电预约'),
+    rows.length ? table('回电预约清单',['回电时点','服务号','类别','约定于','状态','操作'],rows)
+      : stateText('当前没有回电预约。'));
+}
 function waiting(view,commit) {
   const pick=button('领取队首');
   pick.disabled=Boolean(view.active || !view.next);
@@ -44,7 +59,7 @@ export async function show(main,seat,signal) {
     if (signal.aborted) return;
     content.dataset.seatRevision=view.revision;
     content.replaceChildren(make('h1',{},view.name),make('p',{},'演练时钟 '+minute(view.minute)),
-      current(view,commit),waiting(view,commit));
+      current(view,commit),appointments(view,commit),waiting(view,commit));
   }
   let busy=false;
   async function commit(body) {

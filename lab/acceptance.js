@@ -146,23 +146,182 @@ async function reports(audit,origin) {
   assert.deepEqual(initialWait.queue.map(row => [row.id,row.waited]),[['R00001',9],['R00002',0]]);
   return { csv,pulse,initialWait,final:await query(origin,'supervision') };
 }
+async function bookingRace(residentA,residentB,helper,desk,origin) {
+  await residentA.step('住户甲冷开等候页',async page => {
+    await page.goto(origin);
+    await dataAvailable(page,9);
+    await title(page,'描述服务问题').waitFor();
+  },{ navigation:true });
+  await residentA.step('住户甲提交账务咨询并转人工',async page => {
+    await visit(page,'account','ordinary',21,'合成住户甲等账务回话');
+    await dataAvailable(page,10);
+    await page.getByLabel('办理分钟').fill('22');
+    await action(page,'转人工').click();
+    await dataAvailable(page,11);
+    await page.getByText('顾客选择人工。当前第 1 位。',{ exact:true }).waitFor();
+  });
+  await residentB.step('住户乙冷开等候页',async page => {
+    await page.goto(origin);
+    await dataAvailable(page,11);
+    await title(page,'描述服务问题').waitFor();
+  },{ navigation:true });
+  await residentB.step('住户乙提交账务咨询并转人工',async page => {
+    await visit(page,'account','ordinary',22,'合成住户乙等账务回话');
+    await dataAvailable(page,12);
+    await page.getByLabel('办理分钟').fill('22');
+    await action(page,'转人工').click();
+    await dataAvailable(page,13);
+    await page.getByText('顾客选择人工。当前第 2 位。',{ exact:true }).waitFor();
+  });
+  await residentA.step('住户甲打开回电时段清单且等候入口仍可操作',async page => {
+    await action(page,'改约回电').click();
+    await page.getByRole('table',{ name:'可约回电时段' }).waitFor();
+    assert.equal(await page.getByText('余 1',{ exact:true }).count(),2);
+    assert.equal(await action(page,'离开队列').isEnabled(),true);
+    assert.equal(await action(page,'读取最新服务状态').isEnabled(),true);
+  });
+  await residentB.step('住户乙同时看到最后一个名额',async page => {
+    await action(page,'改约回电').click();
+    await page.getByRole('row',{ name:/第 30 分钟/ }).getByText('余 1',{ exact:true }).waitFor();
+  });
+  await Promise.all([residentA,residentB].map(client => client.step('两台手机同时抢第 30 分钟名额',async page => {
+    await page.route('**/api/work',async route => {
+      const response=await route.fetch();
+      if (response.status() === 201) await route.abort('connectionreset');
+      else await route.fulfill({ response });
+    },{ times:1 });
+    await page.getByRole('row',{ name:/第 30 分钟/ }).getByRole('button',{ name:'约此时段' }).click();
+    await page.locator('[role=alert]').first().waitFor();
+  })));
+  const aHeld=await residentA.page.getByRole('button',{ name:'重试上次提交' }).isVisible();
+  const winner=aHeld ? residentA : residentB;
+  const loser=aHeld ? residentB : residentA;
+  const positionAfterRequeue=aHeld ? 1 : 2;
+  await winner.step('丢失确认后重试仍认得出名额',async page => {
+    const accepted=page.waitForResponse(response => response.url().endsWith('/api/work') && response.status() === 200);
+    await action(page,'重试上次提交').click();
+    await accepted;
+    await title(page,'已约回电').waitFor();
+    await page.getByText('已约第 30 分钟回电，坐席到点联系本服务号。',{ exact:true }).waitFor();
+  });
+  await loser.step('没约成的住户仍按原承诺等候',async page => {
+    await page.getByText('办理状态有更新，请读取最新结果').waitFor();
+    await action(page,'读取最新服务状态').click();
+    await page.getByText('顾客选择人工。当前第 1 位。',{ exact:true }).waitFor();
+    const kept=page.locator('.stats > div').filter({ hasText:'入队时间' });
+    await kept.getByText('第 22 分钟',{ exact:true }).waitFor();
+  });
+  await loser.step('时段清单显示名额已被占',async page => {
+    await action(page,'改约回电').click();
+    const row=page.getByRole('row',{ name:/第 30 分钟/ });
+    await row.getByText('已满',{ exact:true }).waitFor();
+    assert.equal(await row.getByRole('button',{ name:'约此时段' }).isDisabled(),true);
+  });
+  await helper.step('现场时间推进过回电点',async page => {
+    await action(page,'开始新的咨询').click();
+    await visit(page,'schedule','ordinary',40,'合成时钟推进');
+    await title(page,'自助中').waitFor();
+    await page.getByLabel('办理分钟').fill('40');
+    await action(page,'已经解决').click();
+    await title(page,'已办结').waitFor();
+  });
+  await winner.step('预约到期无人处理后回到普通等候',async page => {
+    await action(page,'读取最新服务状态').click();
+    await page.getByText('第 30 分钟的回电无人处理，可回到普通等候，仍按第 22 分钟入队。',{ exact:true }).waitFor();
+    await action(page,'回到普通等候').click();
+    await title(page,'等待人工').waitFor();
+    await page.getByText('顾客选择人工。当前第 '+positionAfterRequeue+' 位。',{ exact:true }).waitFor();
+    const kept=page.locator('.stats > div').filter({ hasText:'入队时间' });
+    await kept.getByText('第 22 分钟',{ exact:true }).waitFor();
+  });
+  await loser.step('改约到更晚的回电时段',async page => {
+    await action(page,'读取最新服务状态').click();
+    await action(page,'改约回电').click();
+    await page.getByRole('table',{ name:'可约回电时段' }).waitFor();
+    assert.equal(await page.getByRole('row',{ name:/第 30 分钟/ }).count(),0);
+    await page.getByRole('row',{ name:/第 60 分钟/ }).getByRole('button',{ name:'约此时段' }).click();
+    await title(page,'已约回电').waitFor();
+    await page.getByText('已约第 60 分钟回电，坐席到点联系本服务号。',{ exact:true }).waitFor();
+  });
+  await helper.step('现场时间到达回电点',async page => {
+    await action(page,'开始新的咨询').click();
+    await visit(page,'schedule','ordinary',60,'合成时钟推进');
+    await title(page,'自助中').waitFor();
+    await page.getByLabel('办理分钟').fill('60');
+    await action(page,'已经解决').click();
+    await title(page,'已办结').waitFor();
+  });
+  await desk.step('账务席查看到点预约并回电履约',async page => {
+    await action(page,'更新坐席').click();
+    const view=await query(origin,'seat?id=P1');
+    assert.equal(view.appointments.length,1);
+    assert.equal(view.appointments[0].at,60);
+    assert.equal(view.appointments[0].due,true);
+    const target=view.appointments[0].id;
+    await action(page,'联系 '+target).click();
+    await seatAvailable(page,21);
+    await title(page,'正在接待 '+target).waitFor();
+    await page.getByLabel('人工回复').fill('按约回电核实账务');
+    await page.getByLabel('答复分钟').fill('61');
+    await action(page,'记录人工答复').click();
+    await seatAvailable(page,22);
+    await page.getByLabel('办理结果').fill('回电办理完成');
+    await page.getByLabel('办结分钟').fill('62');
+    await action(page,'确认办结').click();
+    await seatAvailable(page,23);
+  });
+  await desk.step('领取回到队列的住户队首',async page => {
+    await action(page,'领取队首').click();
+    await seatAvailable(page,24);
+    const view=await query(origin,'seat?id=P1');
+    const active=view.active.id;
+    await title(page,'正在接待 '+active).waitFor();
+    await page.getByLabel('人工回复').fill('回队后按序接待');
+    await page.getByLabel('答复分钟').fill('63');
+    await action(page,'记录人工答复').click();
+    await seatAvailable(page,25);
+    await page.getByLabel('办理结果').fill('普通队首办理完成');
+    await page.getByLabel('办结分钟').fill('64');
+    await action(page,'确认办结').click();
+    await seatAvailable(page,26);
+  });
+  await winner.step('回队住户查到按序办结',async page => {
+    await action(page,'读取最新服务状态').click();
+    await title(page,'已办结').waitFor();
+    await page.getByText('普通队首办理完成',{ exact:true }).waitFor();
+  });
+  await loser.step('约到回电的住户查到履约办结',async page => {
+    await action(page,'读取最新服务状态').click();
+    await title(page,'已办结').waitFor();
+    await page.getByText('回电办理完成',{ exact:true }).waitFor();
+  });
+  const final=await query(origin,'supervision');
+  return {
+    keptMinute:22,
+    summary:{
+      total:final.summary.total,waiting:final.summary.waiting,booked:final.summary.booked,
+      resolved:final.summary.resolved,selfClosed:final.summary.selfClosed,attended:final.summary.attended,
+    },
+  };
+}
 async function track(browser,mode) {
   const server=listen(resolve('dist',mode));
   const origin=await showOrigin(server);
   const clients=[];
   try {
-    for (const mobile of [true,true,false,false]) clients.push(await browserView(browser,{ mobile }));
-    const [visitor,urgent,desk,review]=clients;
+    for (const mobile of [true,true,false,false,true,true]) clients.push(await browserView(browser,{ mobile }));
+    const [visitor,urgent,desk,review,residentA,residentB]=clients;
     await begin(visitor,origin);
     const history=await reception(urgent,desk,visitor,origin);
     const result=await reports(review,origin);
+    const booking=await bookingRace(residentA,residentB,visitor,desk,origin);
     const captures=await Promise.all(clients.map(client => client.finish()));
     for (const report of captures) {
       assert.deepEqual(report.faults,[]);
       assert.equal(report.steps.some(row => row.overflow),false);
       assert.ok(report.execution.length);
     }
-    return { outcome:{ history,...result },captures };
+    return { outcome:{ history,...result,booking },captures };
   } finally {
     await Promise.all(clients.map(client => client.close()));
     await new Promise(done => server.close(done));
@@ -173,12 +332,29 @@ function checkBudget(manifest,measured) {
   const first=visitor.steps[0];
   const loaded=manifest.chunks.filter(row => first.scripts.paths.includes(row.file));
   assert.ok(loaded.length > 0);
-  const blocked=/\/(?:seat|report|pulse-view|wait-review|series|event-trace|transcript)\.js$/;
+  const blocked=/\/(?:seat|report|pulse-view|wait-review|series|event-trace|transcript|booking)\.js$/;
   assert.equal(loaded.some(row => row.modules.some(file => blocked.test(file))),false);
   const trend=report.steps.find(row => row.title === '查询时段和绘制趋势');
   assert.ok(trend.scripts.paths.some(path => path.includes('/series-')));
   assert.ok(trend.data.paths.includes('/api/pulse'));
   assert.ok(first.scripts.body > 0);
+}
+function checkBookingBudget(manifest,measured) {
+  const [,,,,residentA,residentB]=measured.captures;
+  const bookingChunk=manifest.chunks.find(row => row.modules.includes('customer/booking.js'));
+  assert.ok(bookingChunk);
+  for (const resident of [residentA,residentB]) {
+    const cold=resident.steps[0];
+    assert.ok(cold.scripts.body > 0 && cold.scripts.body <= 13*1024,
+      '排队页首轮脚本正文 '+cold.scripts.body+' 超出 13 KiB');
+    assert.equal(cold.scripts.paths.includes(bookingChunk.file),false);
+    assert.equal(cold.data.paths.some(path => path.startsWith('/api/booking')),false);
+  }
+  const opened=residentA.steps.find(row => row.title.startsWith('住户甲打开回电时段清单'));
+  assert.ok(opened.scripts.paths.includes(bookingChunk.file));
+  assert.ok(opened.data.paths.includes('/api/booking'));
+  const race=residentA.steps.find(row => row.title === '两台手机同时抢第 30 分钟名额');
+  assert.ok(race.data.paths.includes('/api/work'));
 }
 
 const browser=await chromium.launch({ args:['--no-sandbox','--disable-dev-shm-usage'] });
@@ -188,6 +364,7 @@ try {
   const single=await track(browser,'single');
   assert.deepEqual(split.outcome,single.outcome);
   checkBudget(manifest,split);
+  checkBookingBudget(manifest,split);
   const compact=split.captures[0].steps[0].scripts.body;
   const full=single.captures[0].steps[0].scripts.body;
   assert.ok(compact < full*.72,`首屏脚本正文：拆包 ${compact}，整包 ${full}`);

@@ -5,7 +5,7 @@ import { dirname,join,resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { menu } from '../intake/service.js';
 import { openLedger } from './ledger.js';
-import { archive,customer,desk,pageFrom,supervision } from './projections.js';
+import { archive,customer,desk,pageFrom,slots,supervision } from './projections.js';
 import { exportPulse,pulse } from './review.js';
 import { transcript } from './transcript.js';
 import { waitMarks } from './wait-marks.js';
@@ -56,6 +56,7 @@ function projection(store,req,res,path,params) {
     return send(res,view,200,'application/json',{ ETag:tag,'Cache-Control':'private, no-cache' });
   }
   if (path === '/api/seat') return send(res,desk(state,id));
+  if (path === '/api/booking') return send(res,slots(state,id,req.headers['x-service-proof']));
   if (path === '/api/supervision') return send(res,supervision(state));
   if (path === '/api/archive') return send(res,archive(state,id));
   const version=readNumber(params,'version');

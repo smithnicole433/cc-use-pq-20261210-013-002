@@ -45,9 +45,9 @@ test('过滤时间窗跨分段时保留段首存量及人工终态的各自计�
   app.step('claim',{ id:payment,seat:'P1',minute:40 });
   const whole=pulse(app.read(),{ from:12,until:40 });
   assert.deepEqual(whole.bins,[
-    { start:0,requests:1,claims:0,left:0,resolved:0,waitingBefore:2,waitingAfter:3 },
-    { start:15,requests:0,claims:1,left:0,resolved:1,waitingBefore:3,waitingAfter:2 },
-    { start:30,requests:0,claims:1,left:1,resolved:0,waitingBefore:2,waitingAfter:0 },
+    { start:0,requests:1,returned:0,booked:0,claims:0,left:0,resolved:0,waitingBefore:2,waitingAfter:3 },
+    { start:15,requests:0,returned:0,booked:0,claims:1,left:0,resolved:1,waitingBefore:3,waitingAfter:2 },
+    { start:30,requests:0,returned:0,booked:0,claims:1,left:1,resolved:0,waitingBefore:2,waitingAfter:0 },
   ]);
   const prior=pulse(app.read(),{ version:firstVersion,from:12,lane:'general' });
   assert.equal(prior.through,20);
@@ -56,12 +56,12 @@ test('过滤时间窗跨分段时保留段首存量及人工终态的各自计�
   assert.equal(prior.bins[1].waitingAfter,1);
   const oneMinute=pulse(app.read(),{ from:30,until:30,lane:'general' });
   assert.deepEqual(oneMinute.bins,[
-    { start:30,requests:0,claims:0,left:1,resolved:0,waitingBefore:1,waitingAfter:0 },
+    { start:30,requests:0,returned:0,booked:0,claims:0,left:1,resolved:0,waitingBefore:1,waitingAfter:0 },
   ]);
   const lines=exportPulse(whole).split('\r\n');
   assert.equal(lines[0],'﻿"证据版本","8","现场区间","12—40","队列","全站"');
-  assert.equal(lines[3],'"15","0","1","0","1","3","2"');
-  assert.equal(lines[4],'"30","0","1","1","0","2","0"');
+  assert.equal(lines[3],'"15","0","0","0","1","0","1","3","2"');
+  assert.equal(lines[4],'"30","0","0","0","1","1","0","2","0"');
   assert.throws(() => pulse(app.read(),{ lane:'missing' }),{ code:'missing' });
   assert.throws(() => pulse(app.read(),{ from:16,until:9 }),{ code:'number' });
 });
@@ -138,4 +138,23 @@ test('查阅本人早前对话时保留原版，后续人工回复在新版才�
   assert.equal(revised.total,6);
   assert.equal(revised.rows[0].body,'人员已经核验');
   assert.throws(() => transcript(app.read(),id,{ proof,after:6,version:first.version }),{ code:'number' });
+});
+
+test('时段统计把改约计出等候、回队计回等候，履约计入领取',() => {
+  const app=scenario();
+  const first=app.start('privacy','ordinary',1);
+  const second=app.start('privacy','ordinary',2);
+  app.step('book',{ id:first,slot:30,minute:3 });
+  app.step('book',{ id:second,slot:60,minute:4 });
+  app.step('requeue',{ id:first,minute:31 });
+  app.step('attend',{ id:second,seat:'P1',minute:60 });
+  const report=pulse(app.read(),{ from:0,until:60 });
+  assert.deepEqual(report.bins.map(row => [row.start,row.requests,row.returned,row.booked,row.claims,row.waitingAfter]),
+    [[0,2,0,2,0,0],[15,0,0,0,0,0],[30,0,1,0,0,1],[45,0,0,0,0,1],[60,0,0,0,1,0]]);
+  const csv=exportPulse(report).split('\r\n');
+  assert.equal(csv[1],'"时间段起点（分钟）","新入队","回队","改约","领取","离队","人工办结","段首等待","段尾等待"');
+  assert.equal(csv[2],'"0","2","0","2","0","0","0","0","0"');
+  assert.equal(csv[4],'"30","0","1","0","0","0","0","0","1"');
+  const frozen=pulse(app.read(),{ version:4,from:0,until:4 });
+  assert.deepEqual(frozen.bins.map(row => [row.requests,row.booked,row.waitingAfter]),[[2,2,0]]);
 });

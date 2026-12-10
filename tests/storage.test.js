@@ -67,3 +67,19 @@ test('两个数据库连接共同遵守修订号，失败后事务与编号都�
     two.close();
   }
 });
+
+test('改约回电的确认丢失后可凭原编号找回结果，换编号重复预约认得出名额',t => {
+  const file=temporary(t);
+  const ledger=openLedger(file);
+  try {
+    const started=ledger.accept('operation-start',{ action:'start',category:'privacy',need:'ordinary',
+      proof:'proof-0009',summary:'合成账务回话需求',revision:0,minute:1 }).receipt;
+    const body={ action:'book',id:started.id,proof:'proof-0009',slot:30,minute:2,revision:1 };
+    const receipt=ledger.accept('operation-book',body).receipt;
+    assert.equal(receipt.phase,'booked');
+    assert.deepEqual(ledger.accept('operation-book',body),{ same:true,receipt });
+    assert.throws(() => ledger.accept('operation-book-2',{ ...body,slot:60,revision:2 }),{ code:'phase' });
+    assert.equal(ledger.current().calls[started.id].appointment.at,30);
+    assert.equal(ledger.current().revision,2);
+  } finally { ledger.close(); }
+});

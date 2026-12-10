@@ -15,9 +15,9 @@ function waitingAt(state,version) {
     if (event.seq > version) break;
     minute=event.minute;
     if (event.phase === 'queued') {
-      pending.set(event.id,{ id:event.id,lane:event.lane,arrived:event.minute, sequence:event.seq });
+      pending.set(event.id,{ id:event.id,lane:event.lane,arrived:event.queued ?? event.minute, sequence:event.seq });
     }
-    if (event.action === 'claim' || event.action === 'abandon') pending.delete(event.id);
+    if (event.action === 'claim' || event.action === 'abandon' || event.action === 'book') pending.delete(event.id);
   }
   return { pending,minute };
 }

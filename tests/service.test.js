@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { classify,guide } from '../intake/decision.js';
 import { menu } from '../intake/service.js';
 import { execute } from '../handoff/actions.js';
-import { customer,desk,archive,supervision } from '../handoff/projections.js';
+import { customer,desk,archive,slots,supervision } from '../handoff/projections.js';
 import { ordered } from '../handoff/queue.js';
+import { waitMarks } from '../handoff/wait-marks.js';
 import { scenario } from './scenario.js';
 
 test('目录条目不误入人工，隐私、投诉和知识范围外直接进入各自岗位',() => {
@@ -183,4 +184,105 @@ test('旧状态的事件、消息和承诺在复制上执行后保持不变',() 
   assert.equal(archive(app.read(),id).proof,undefined);
   assert.throws(() => customer(app.read(),id,'other-proof'),{ code:'proof' });
   assert.throws(() => customer(app.read(),'R99999',app.proof(id)),{ code:'missing' });
+});
+
+test('账务队列可改约回电，约妥后不再充当普通队首，名额占满时排队承诺不变',() => {
+  const app=scenario();
+  const first=app.start('account','ordinary',1);
+  app.step('request',{ id:first,minute:2 });
+  const second=app.start('privacy','ordinary',3);
+  const other=app.start('other','ordinary',4);
+  app.reject('book',{ id:other,slot:30,minute:5 },'lane',422);
+  assert.throws(() => slots(app.read(),other,app.proof(other)),{ code:'lane' });
+  app.reject('book',{ id:first,slot:45,minute:5 },'slot',404);
+  app.reject('book',{ id:first,slot:30,minute:30 },'slot',422);
+  const catalog=slots(app.read(),first,app.proof(first));
+  assert.deepEqual(catalog.slots.map(row => [row.at,row.left]),[[30,1],[60,1],[90,2]]);
+  const booked=app.step('book',{ id:first,slot:30,minute:5 });
+  assert.equal(booked.phase,'booked');
+  app.reject('book',{ id:first,slot:60,minute:5 },'phase',409);
+  assert.equal(desk(app.read(),'P1').next,second);
+  app.reject('claim',{ id:first,seat:'P1',minute:6 },'changed',409);
+  app.reject('book',{ id:second,slot:30,minute:6 },'full',409);
+  const waiting=customer(app.read(),second,app.proof(second));
+  assert.equal(waiting.phase,'queued');
+  assert.equal(waiting.queued,3);
+  assert.equal(waiting.position,1);
+  assert.equal(waiting.booking,true);
+  const board=desk(app.read(),'P1');
+  assert.deepEqual(board.appointments,[{ id:first,category:'账单和退款',at:30,booked:5,due:false }]);
+  assert.deepEqual(desk(app.read(),'G1').appointments,[]);
+  const held=customer(app.read(),first,app.proof(first));
+  assert.equal(held.phase,'booked');
+  assert.equal(held.position,null);
+  assert.deepEqual(held.appointment,{ at:30,booked:5,fulfilled:null,expired:false });
+  assert.equal(supervision(app.read()).summary.booked,1);
+  assert.equal(supervision(app.read()).summary.waiting,2);
+});
+
+test('回电履约需到点且本队坐席空闲，先被人工领取的来件不能再按预约接起',() => {
+  const app=scenario();
+  const booked=app.start('privacy','ordinary',1);
+  app.step('book',{ id:booked,slot:30,minute:2 });
+  app.reject('attend',{ id:booked,seat:'P1',minute:29 },'early',409);
+  app.reject('attend',{ id:booked,seat:'G1',minute:30 },'lane',403);
+  const active=app.start('privacy','ordinary',3);
+  app.step('claim',{ id:active,seat:'P1',minute:4 });
+  app.reject('attend',{ id:booked,seat:'P1',minute:30 },'busy',409);
+  app.reject('book',{ id:active,slot:60,minute:4 },'phase',409);
+  app.reject('attend',{ id:active,seat:'P1',minute:30 },'phase',409);
+  app.step('reply',{ id:active,seat:'P1',minute:31,summary:'已核验' });
+  app.step('resolve',{ id:active,seat:'P1',minute:32,summary:'办结' });
+  const done=app.step('attend',{ id:booked,seat:'P1',minute:33 });
+  assert.equal(done.phase,'active');
+  const call=app.read().calls[booked];
+  assert.equal(call.claimed,33);
+  assert.equal(call.appointment.fulfilled,33);
+  assert.equal(desk(app.read(),'P1').active.id,booked);
+  assert.equal(archive(app.read(),booked).firstWait,32);
+  assert.equal(customer(app.read(),booked,app.proof(booked)).appointment.fulfilled,33);
+});
+
+test('预约到期无人处理可回到普通等候，原入队时点保留并回到原顺位',() => {
+  const app=scenario();
+  const first=app.start('privacy','ordinary',1);
+  const second=app.start('privacy','ordinary',3);
+  app.step('book',{ id:first,slot:30,minute:4 });
+  app.reject('requeue',{ id:first,minute:30 },'early',409);
+  app.start('schedule','ordinary',31);
+  const expired=customer(app.read(),first,app.proof(first));
+  assert.equal(expired.appointment.expired,true);
+  app.step('requeue',{ id:first,minute:31 });
+  const back=customer(app.read(),first,app.proof(first));
+  assert.equal(back.phase,'queued');
+  assert.equal(back.queued,1);
+  assert.equal(back.position,1);
+  assert.equal(back.appointment,null);
+  assert.equal(customer(app.read(),second,app.proof(second)).position,2);
+  app.reject('book',{ id:second,slot:30,minute:31 },'slot',422);
+  app.step('book',{ id:second,slot:60,minute:31 });
+  const marks=waitMarks(app.read());
+  const row=marks.queue.find(item => item.id === first);
+  assert.equal(row.arrived,1);
+  assert.equal(row.waited,30);
+  assert.equal(marks.queue.some(item => item.id === second),false);
+});
+
+test('领取队首与改约同时进行时，每个来件只被一种方式接走',() => {
+  const app=scenario();
+  const first=app.start('privacy','ordinary',1);
+  const second=app.start('privacy','ordinary',2);
+  app.step('claim',{ id:first,seat:'P1',minute:3 });
+  app.reject('book',{ id:first,slot:30,minute:3 },'phase',409);
+  app.step('book',{ id:second,slot:30,minute:3 });
+  assert.equal(desk(app.read(),'P1').active.id,first);
+  assert.equal(customer(app.read(),second,app.proof(second)).phase,'booked');
+  const rematch=scenario();
+  const head=rematch.start('privacy','ordinary',1);
+  const next=rematch.start('privacy','ordinary',2);
+  rematch.step('book',{ id:head,slot:30,minute:3 });
+  rematch.reject('claim',{ id:head,seat:'P1',minute:4 },'changed',409);
+  rematch.step('claim',{ id:next,seat:'P1',minute:4 });
+  assert.equal(rematch.read().calls[head].phase,'booked');
+  assert.equal(rematch.read().calls[next].phase,'active');
 });

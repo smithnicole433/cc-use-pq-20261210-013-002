@@ -144,5 +144,34 @@ test('站点缓存指令使页面重新发现版本化脚本，CSV 与原据共�
   assert.ok(csv.headers.get('content-disposition').includes('shift-review.csv'));
   const records=(await csv.text()).split('\r\n');
   assert.equal(records[0],'"证据版本","1","现场区间","0—0","队列","全站"');
-  assert.equal(records[2],'"0","1","0","0","0","0","1"');
+  assert.equal(records[2],'"0","1","0","0","0","0","0","0","1"');
+});
+
+test('回电时段只对适格队列开放，预约确认与回执重放走同一办理通道',async t => {
+  const { send }=await open(t);
+  const created=await inspect(await send('/api/work',post({ ...visitor,category:'privacy' })),201);
+  await inspect(await send('/api/work',post({ ...visitor,category:'complaint',revision:1,minute:1 },'operation-0002')),201);
+  await inspect(await send('/api/booking?id='+created.id),403,'proof');
+  const other=await inspect(await send('/api/customer?id=R00002',{ headers:owner }),200);
+  assert.equal(other.booking,false);
+  await inspect(await send('/api/booking?id=R00002',{ headers:owner }),422,'lane');
+  const catalog=await inspect(await send('/api/booking?id='+created.id,{ headers:owner }),200);
+  assert.equal(catalog.revision,2);
+  assert.deepEqual(catalog.slots.map(row => [row.at,row.capacity,row.left]),[[30,1,1],[60,1,1],[90,2,2]]);
+  const book={ action:'book',id:created.id,proof:visitor.proof,slot:30,minute:2,revision:2 };
+  const confirmed=await inspect(await send('/api/work',post(book,'operation-0003')),201);
+  assert.equal(confirmed.phase,'booked');
+  const replay=await inspect(await send('/api/work',post(book,'operation-0003')),200);
+  assert.deepEqual(replay,confirmed);
+  const view=await inspect(await send('/api/customer?id='+created.id,{ headers:owner }),200);
+  assert.equal(view.phase,'booked');
+  assert.equal(view.position,null);
+  assert.deepEqual(view.appointment,{ at:30,booked:2,fulfilled:null,expired:false });
+  await inspect(await send('/api/booking?id='+created.id,{ headers:owner }),409,'phase');
+  const seat=await inspect(await send('/api/seat?id=P1'),200);
+  assert.deepEqual(seat.appointments,[{ id:created.id,category:'资料与隐私',at:30,booked:2,due:false }]);
+  assert.equal(seat.next,null);
+  const general=await inspect(await send('/api/seat?id=G1'),200);
+  assert.equal(general.next,'R00002');
+  assert.deepEqual(general.appointments,[]);
 });

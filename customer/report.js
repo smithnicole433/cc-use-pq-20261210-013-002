@@ -3,7 +3,7 @@ import { get,qs } from './http-client.js';
 
 function numbers(data) {
   const manifest=[
-    ['全部咨询','total'],['直接或后续入队','everQueued'],['当前等候','waiting'],
+    ['全部咨询','total'],['直接或后续入队','everQueued'],['当前等候','waiting'],['已约回电','booked'],
     ['正在受理','inService'],['自助办结','selfClosed'],['离开队列','left'],
     ['已人工领取','attended'],['首次等待 P90（分钟）','p90'],['最长仍等待（分钟）','longestOpen'],
   ];

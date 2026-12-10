@@ -11,6 +11,11 @@ function previous() {
 }
 function description(view) {
   if (view.phase === 'queued') return view.reason + '。当前第 '+view.position+' 位。';
+  if (view.phase === 'booked') {
+    return view.appointment.expired
+      ? '第 '+view.appointment.at+' 分钟的回电无人处理，可回到普通等候，仍按第 '+view.queued+' 分钟入队。'
+      : '已约第 '+view.appointment.at+' 分钟回电，坐席到点联系本服务号。';
+  }
   if (view.phase === 'active') return '坐席已在 '+minute(view.claimed)+' 接待。';
   if (view.phase === 'resolved' || view.phase === 'left') return view.result;
   return view.article;
@@ -53,6 +58,27 @@ function details(view,send,leave,proof,signal) {
     const back=button('离开队列');
     back.addEventListener('click',() => send({ action:'abandon',id:view.id,revision:view.revision,minute:view.minute }));
     controls.push(back);
+    if (view.booking) {
+      const host=make('div');
+      const open=button('改约回电');
+      open.addEventListener('click',async () => {
+        open.disabled=true;
+        try {
+          const { openSlots }=await import('./booking.js');
+          if (signal.aborted || !host.isConnected) return;
+          await openSlots(host,{ id:view.id,proof,send,signal });
+          open.hidden=true;
+        } catch (error) {
+          if (!signal.aborted) host.replaceChildren(stateText(error.message,true));
+        } finally { open.disabled=false; }
+      });
+      controls.push(make('div',{ class:'actions' },open),host);
+    }
+  }
+  if (view.phase === 'booked' && view.appointment?.expired) {
+    const rejoin=button('回到普通等候');
+    rejoin.addEventListener('click',() => send({ action:'requeue',id:view.id,revision:view.revision,minute:view.minute }));
+    controls.push(rejoin);
   }
   if (view.phase === 'resolved' || view.phase === 'left') {
     const start=button('开始新的咨询');
@@ -60,7 +86,8 @@ function details(view,send,leave,proof,signal) {
     controls.push(start);
   }
   return panel(make('h2',{},view.status),make('p',{},description(view)),
-    stats([['服务号',view.id],['受理方向',view.lane],['申请时间',minute(view.created)],['入队时间',minute(view.queued)]]),
+    stats([['服务号',view.id],['受理方向',view.lane],['申请时间',minute(view.created)],['入队时间',minute(view.queued)],
+      view.appointment && ['回电时点',minute(view.appointment.at)]].filter(Boolean)),
     view.latest ? make('p',{ class:'latest' },view.latest.body) : null,controls,reading(view,{ id:view.id,proof },signal));
 }
 export async function visitor(main,signal) {
